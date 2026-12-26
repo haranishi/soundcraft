@@ -396,6 +396,48 @@ fn monitored_bus(name: &str, round: Range, punch: Option<Range>) -> Pass {
     pass
 }
 
+/// An aux plays a hardware input into the bus (#1960), beside a clip. The take has the two as they were heard, also when
+/// a slow insert makes the clips late, on the track of the clip or on one that plays elsewhere. Someone who plays along
+/// hears them that much later, too.
+#[test]
+fn a_take_of_a_bus_has_a_live_input_beside_the_clips_as_it_was_heard() {
+    for slow in [None, Some(0), Some(3)] {
+        let (mut s, bus) = session_of(ChannelFormat::Stereo);
+        let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        let rec = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let mixer = &mut s.track_mut(aux).unwrap().mixer;
+        (mixer.input, mixer.output) = (Route::Hardware("In 1".into()), Route::Bus(bus));
+        let mixer = &mut s.track_mut(rec).unwrap().mixer;
+        (mixer.input, mixer.input_monitor) = (Route::Bus(bus), true);
+        if let Some(track) = slow {
+            s.tracks[track].mixer.inserts[0] = delay();
+        }
+        let mut pass = Pass::new(&format!("live-{slow:?}"), &s, bus, ChannelFormat::Stereo);
+        pass.record(None);
+        pass.play(1_000, None, None);
+        // The input rises by the same step from frame to frame.
+        let mut input = (0..).map(|i| i as f32 / 20_000.0).flat_map(|x| [x, -x]);
+        let mut heard = Vec::new();
+        for _ in 0..10 {
+            pass.input.push(&input.by_ref().take(2 * CALLBACK).collect::<Vec<_>>());
+            let mut out = [0.0; 2 * CALLBACK];
+            pass.st.fill(&mut out, 2);
+            heard.extend(out);
+        }
+        let late = pass.st.mix.latency;
+        assert_eq!(late, if slow.is_some() { LATE } else { 0 });
+        let take = pass.take();
+        for (c, channel) in take.iter().enumerate() {
+            let heard = heard.iter().skip(2 * late + c).step_by(2);
+            let off = channel.iter().zip(heard).position(|(a, b)| (a - b).abs() > 1e-5);
+            assert_eq!(off, None, "slow track {slow:?}: channel {c} differs from what was heard from there on");
+        }
+        let step = 0.5 / 48_000.0 + 1.0 / 20_000.0;
+        assert!(take[0][CALLBACK..].windows(2).all(|w| (w[1] - w[0] - step).abs() < 1e-5), "the clip and the input, without a gap");
+    }
+}
+
 /// Loop Record uses the loop as the punch range so the track plays its clips through the pre-roll.
 #[test]
 fn loop_record_keeps_the_delayed_bus_audible_across_the_wrap() {
