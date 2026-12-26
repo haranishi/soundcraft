@@ -2258,6 +2258,12 @@ impl Side {
                 let plugin = self.shadow.get(&key).map_or("", |(id, _, _)| id.as_str());
                 refused.note_close(plugin, &before, reader.as_mut());
             }
+            if heard.closed_unread.is_none()
+                && let Some(Refused::Opened { before_close, .. }) = self.refused.get_mut(&key)
+            {
+                // Only a report still due from this close can make the earlier state relevant.
+                *before_close = None;
+            }
             if note_open
                 && let Some(Refused::Opened { state, edited: false, .. }) = self.refused.get_mut(&key)
                 && let Some(live) = self.states.get_mut(&key).and_then(|r| r.save_state())

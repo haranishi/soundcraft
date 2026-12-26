@@ -2115,12 +2115,13 @@ fn a_refused_state_is_kept_until_the_plugin_changes_after_its_editor_opened() {
     }
 }
 
-/// The plugin saves the window size with a setting it never reports as a parameter.
+/// The plugin saves the window size with a setting it can change without reporting a parameter.
 #[derive(Default)]
 struct WindowState {
     visible: bool,
     size: u8,
     tone: u8,
+    reports: Vec<(String, f32)>,
 }
 
 struct SavesWindowSize {
@@ -2149,7 +2150,7 @@ impl PluginEditor for SavesWindowSize {
         if !self.is_open() {
             self.close();
         }
-        Vec::new()
+        std::mem::take(&mut self.state.lock().unwrap().reports)
     }
 }
 
@@ -2196,6 +2197,47 @@ fn a_refused_state_survives_the_user_closing_the_window() {
     p.idle();
     assert_ne!(state.lock().unwrap().size, 0);
     assert!(p.capture_states().is_empty(), "idle removed the view");
+}
+
+#[test]
+fn a_refused_state_survives_turning_a_knob_back_after_reopening() {
+    for own_button in [false, true] {
+        for (poll_first, set_here) in [(true, false), (false, false), (false, true)] {
+            let (p, state) = refused_window(0);
+            let mut side = p.side();
+            let k = (TrackId(1), 0);
+            opened_a_while_ago(&mut side, k);
+            if own_button {
+                state.lock().unwrap().visible = false;
+            } else {
+                side.close_editor(k);
+            }
+            assert!(side.editor_edits().is_empty());
+            assert_eq!(state.lock().unwrap().size, 1);
+            side.open_editor(k).unwrap();
+            side.heard.get_mut(&k).unwrap().opened = std::time::Instant::now().checked_sub(OPENING * 2);
+            if poll_first {
+                assert!(side.editor_edits().is_empty());
+            }
+            if set_here {
+                // On the first poll, only a value set from here can count as an edit.
+                side.value_set(k);
+            }
+            let turn = |side: &mut Side, tone| {
+                state.lock().unwrap().tone = tone;
+                state.lock().unwrap().reports.push(("tone".into(), f32::from(tone)));
+                side.editor_edits().len()
+            };
+            assert_eq!(turn(&mut side, 1), usize::from(poll_first || set_here));
+            assert_eq!(turn(&mut side, 0), 1);
+            assert!(
+                side.capture_states().is_empty(),
+                "only the window size changed, own button: {own_button}, poll first: {poll_first}, set here: {set_here}"
+            );
+            assert_eq!(turn(&mut side, 1), 1);
+            assert_eq!(side.capture_states(), vec![(k.0, k.1, vec![1, 1])]);
+        }
+    }
 }
 
 #[test]
@@ -2380,7 +2422,7 @@ impl PluginEditor for SizeAtClose {
 
 #[test]
 fn an_edit_that_arrives_as_the_editor_closes_ends_a_refused_state() {
-    for (own_button, delayed) in [(false, false), (true, false), (false, true)] {
+    for (own_button, delayed) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut side = Side::new(48_000.0, channel().1);
         let k = (TrackId(1), 0);
         let (state, shown, edit) = (Arc::new(Mutex::new(b"defaults".to_vec())), Arc::new(AtomicBool::new(false)), Arc::default());
